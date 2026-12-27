@@ -5,8 +5,17 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.Unit;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -115,10 +124,7 @@ public class FakeSmp implements ModInitializer {
 
     private final Properties save = new Properties();
     private MinecraftServer server;
-    private ServerPlayer traveller;
-    private String destination;
-    private double startX, startY, startZ;
-    private int ticks;
+    private boolean mining;
 
     @Override
     public void onInitialize() {
@@ -136,12 +142,15 @@ public class FakeSmp implements ModInitializer {
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> {
             hud = null;
-            traveller = null;
         });
-        ServerTickEvents.END_SERVER_TICK.register(s -> tickTeleport());
+        PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) -> {
+            if (player instanceof ServerPlayer serverPlayer) mineArea(serverPlayer, pos);
+            return true;
+        });
 
         CommandRegistrationCallback.EVENT.register((dispatcher, registry, env) -> {
             dispatcher.register(plain("sell", this::openSell));
+            dispatcher.register(plain("shardpickaxe", this::giveShardPickaxe));
             dispatcher.register(plain("bal", p -> say(p, "\u00a7aYour balance: \u00a7f$" + format(balance()))));
             dispatcher.register(plain("worth", p -> {
                 ItemStack held = p.getMainHandItem();
@@ -206,68 +215,72 @@ public class FakeSmp implements ModInitializer {
 
     private void sell(ServerPlayer player, SimpleContainer box) {
         double total = 0;
-        int sold = 0;
-        int returned = 0;
         for (int i = 0; i < box.getContainerSize(); i++) {
             ItemStack stack = box.removeItemNoUpdate(i);
             if (stack.isEmpty()) continue;
-            ItemContainerContents inside = stack.get(DataComponents.CONTAINER);
-            boolean filled = inside != null && !inside.equals(ItemContainerContents.EMPTY);
-            if (filled || price(stack) <= 0) {
-                returned += stack.getCount();
+            if (isShardPickaxe(stack)) {
                 player.getInventory().placeItemBackInInventory(stack);
-            } else {
-                total += price(stack) * stack.getCount();
-                sold += stack.getCount();
+                continue;
+            }
+            total += price(stack) * stack.getCount();
+            ItemContainerContents inside = stack.get(DataComponents.CONTAINER);
+            if (inside != null) {
+                for (ItemStack item : inside.nonEmptyItems()) {
+                    total += price(item) * item.getCount();
+                }
             }
         }
-        if (sold > 0) {
+        if (total > 0) {
             setBalance(balance() + total);
-            say(player, "\u00a7aYou sold \u00a7f" + sold + " \u00a7aitems for \u00a7f$" + format(total));
-            actionbar(player, "+$" + format(total), "green");
+            say(player, "\u00a7a+$" + format(total));
             sound(player, "minecraft:entity.experience_orb.pickup");
         }
-        if (returned > 0) say(player, "\u00a7c" + returned + " items could not be sold and were returned.");
+    }
+
+    private static boolean isShardPickaxe(ItemStack stack) {
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        return data != null && data.copyTag().contains("fakesmp_shard");
+    }
+
+    private void giveShardPickaxe(ServerPlayer player) {
+        ItemStack pick = new ItemStack(Items.NETHERITE_PICKAXE);
+        CompoundTag tag = new CompoundTag();
+        tag.putBoolean("fakesmp_shard", true);
+        pick.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+        pick.set(DataComponents.CUSTOM_NAME, Component.literal("\u00a7d\u00a7lShard Pickaxe"));
+        pick.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
+        pick.set(DataComponents.UNBREAKABLE, Unit.INSTANCE);
+        player.getInventory().placeItemBackInInventory(pick);
+    }
+
+    // Breaks the other 8 blocks of the 3x3 on the face being mined
+    private void mineArea(ServerPlayer player, BlockPos center) {
+        if (mining || !isShardPickaxe(player.getMainHandItem())) return;
+        HitResult hit = player.pick(8, 0, false);
+        if (!(hit instanceof BlockHitResult block)) return;
+        Direction.Axis axis = block.getDirection().getAxis();
+        mining = true;
+        for (int a = -1; a <= 1; a++) {
+            for (int b = -1; b <= 1; b++) {
+                if (a == 0 && b == 0) continue;
+                BlockPos pos = axis == Direction.Axis.Y ? center.offset(a, 0, b)
+                    : axis == Direction.Axis.X ? center.offset(0, a, b) : center.offset(a, b, 0);
+                BlockState state = player.level().getBlockState(pos);
+                if (state.getDestroySpeed(player.level(), pos) >= 0 && player.getMainHandItem().isCorrectToolForDrops(state)) {
+                    player.gameMode.destroyBlock(pos);
+                }
+            }
+        }
+        mining = false;
     }
 
     private void rtp(ServerPlayer player, String dimension, String range) {
-        if (traveller != null) return;
-        traveller = player;
-        destination = "execute in " + dimension + " run spreadplayers 0 0 0 " + range + " false " + player.getScoreboardName();
-        startX = player.getX();
-        startY = player.getY();
-        startZ = player.getZ();
-        ticks = 100;
-    }
-
-    private void tickTeleport() {
-        if (traveller == null) return;
-        double moved = Math.abs(traveller.getX() - startX) + Math.abs(traveller.getY() - startY) + Math.abs(traveller.getZ() - startZ);
-        if (moved > 0.5) {
-            actionbar(traveller, "Teleport cancelled, you moved", "red");
-            traveller = null;
-            return;
-        }
-        if (ticks > 0) {
-            if (ticks % 20 == 0) {
-                actionbar(traveller, "Teleporting in " + ticks / 20 + "s", "aqua");
-                sound(traveller, "minecraft:block.note_block.pling");
-            }
-            ticks--;
-            return;
-        }
-        run(destination);
-        actionbar(traveller, "Teleported to a random location", "green");
-        sound(traveller, "minecraft:entity.enderman.teleport");
-        traveller = null;
+        run("execute in " + dimension + " run spreadplayers 0 0 0 " + range + " false " + player.getScoreboardName());
+        sound(player, "minecraft:entity.enderman.teleport");
     }
 
     private void run(String command) {
         server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), command);
-    }
-
-    private void actionbar(ServerPlayer player, String text, String color) {
-        run("title " + player.getScoreboardName() + " actionbar {\"text\":\"" + text + "\",\"color\":\"" + color + "\"}");
     }
 
     private void sound(ServerPlayer player, String name) {
