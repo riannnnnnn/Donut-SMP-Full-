@@ -232,7 +232,7 @@ public class FakeSmp implements ModInitializer {
         }
         if (total > 0) {
             setBalance(balance() + total);
-            say(player, "\u00a7a+$" + format(total));
+            say(player, "\u00a7a$ \u00a7f" + format(total));
             sound(player, "minecraft:entity.experience_orb.pickup");
         }
     }
@@ -253,12 +253,22 @@ public class FakeSmp implements ModInitializer {
         player.getInventory().placeItemBackInInventory(pick);
     }
 
+    // A few dark pinkish purple dust particles in the middle of a block
+    private void shardParticles(ServerPlayer player, BlockPos pos) {
+        run("execute at " + player.getScoreboardName() + " run particle minecraft:dust{color:[0.55,0.1,0.55],scale:0.6} "
+            + (pos.getX() + 0.5) + " " + (pos.getY() + 0.5) + " " + (pos.getZ() + 0.5) + " 0.3 0.3 0.3 0 2");
+    }
+
     // Breaks the other 8 blocks of the 3x3 on the face being mined
     private void mineArea(ServerPlayer player, BlockPos center) {
         if (mining || !isShardPickaxe(player.getMainHandItem())) return;
         HitResult hit = player.pick(8, 0, false);
         if (!(hit instanceof BlockHitResult block)) return;
         Direction.Axis axis = block.getDirection().getAxis();
+        String who = player.getScoreboardName();
+        run("execute at " + who + " run playsound minecraft:block.amethyst_block.break master " + who
+            + " " + center.getX() + " " + center.getY() + " " + center.getZ());
+        shardParticles(player, center);
         mining = true;
         for (int a = -1; a <= 1; a++) {
             for (int b = -1; b <= 1; b++) {
@@ -267,7 +277,7 @@ public class FakeSmp implements ModInitializer {
                     : axis == Direction.Axis.X ? center.offset(0, a, b) : center.offset(a, b, 0);
                 BlockState state = player.level().getBlockState(pos);
                 if (state.getDestroySpeed(player.level(), pos) >= 0 && player.getMainHandItem().isCorrectToolForDrops(state)) {
-                    player.gameMode.destroyBlock(pos);
+                    if (player.gameMode.destroyBlock(pos)) shardParticles(player, pos);
                 }
             }
         }
