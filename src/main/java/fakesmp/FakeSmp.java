@@ -9,6 +9,8 @@ import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.resources.Identifier;
@@ -52,9 +54,6 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 public class FakeSmp implements ModInitializer {
-    // Read by the client to draw the balance (single player only)
-    public static volatile String hud;
-
     // Default prices from donutmarket.cc/quick-buy, 27 Dec 2026
     private static final Map<String, Double> P = new HashMap<>();
     static {
@@ -147,15 +146,16 @@ public class FakeSmp implements ModInitializer {
                     e.printStackTrace();
                 }
             }
-            refresh();
+            // Don't overwrite the recorded balance inside a replay
+            String kind = s.getClass().getName().toLowerCase();
+            if (!kind.contains("replay") && !kind.contains("flashback")) refresh();
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> {
-            hud = null;
         });
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) -> {
             if (player instanceof ServerPlayer serverPlayer && isShardPickaxe(serverPlayer.getMainHandItem())) {
                 mineArea(serverPlayer, pos);
-                level.destroyBlock(pos, false); // false = no drops
+                level.removeBlock(pos, false); // no drops, no break sound
                 // 1 durability per 3x3 swing
                 serverPlayer.getMainHandItem().hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
                 return false;
@@ -252,7 +252,7 @@ public class FakeSmp implements ModInitializer {
         }
     }
 
-    private static boolean isShardPickaxe(ItemStack stack) {
+    public static boolean isShardPickaxe(ItemStack stack) {
         CustomData data = stack.get(DataComponents.CUSTOM_DATA);
         return data != null && data.copyTag().contains("fakesmp_shard");
     }
@@ -275,6 +275,7 @@ public class FakeSmp implements ModInitializer {
         // Efficiency V, the same speed as a maxed netherite pickaxe
         pick.enchant(player.level().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
             .getOrThrow(Enchantments.EFFICIENCY), 5);
+        pick.enchant(player.registryAccess().lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(Enchantments.EFFICIENCY), 5);
         player.getInventory().placeItemBackInInventory(pick);
     }
 
@@ -302,7 +303,7 @@ public class FakeSmp implements ModInitializer {
                     : axis == Direction.Axis.X ? center.offset(0, a, b) : center.offset(a, b, 0);
                 BlockState state = player.level().getBlockState(pos);
                 if (state.getDestroySpeed(player.level(), pos) >= 0 && player.getMainHandItem().isCorrectToolForDrops(state)) {
-                    if (player.level().destroyBlock(pos, false)) shardParticles(player, pos);
+                    if (player.level().removeBlock(pos, false)) shardParticles(player, pos);
                 }
             }
         }
@@ -348,8 +349,13 @@ public class FakeSmp implements ModInitializer {
         refresh();
     }
 
+    // The balance travels as a scoreboard title, so replay mods record it.
+    // The black team slot is never drawn for you, so only our own box shows.
     private void refresh() {
-        hud = "\u00a7a\u00a7l$ \u00a7r\u00a7f" + format(balance());
+        run("scoreboard objectives add fakesmp dummy");
+        run("scoreboard objectives setdisplay sidebar.team.black fakesmp");
+        run("scoreboard objectives modify fakesmp displayname [{\"text\":\"$ \",\"color\":\"green\",\"bold\":true},{\"text\":\""
+            + format(balance()) + "\",\"color\":\"white\",\"bold\":false}]");
     }
 
     private Path file() {
