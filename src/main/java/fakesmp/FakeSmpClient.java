@@ -3,15 +3,19 @@ package fakesmp;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.scores.Objective;
 
 public class FakeSmpClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("fakesmp", "balance"), (graphics, delta) -> {
-            String text = FakeSmp.hud;
-            if (text != null) {
-                Minecraft client = Minecraft.getInstance();
+            Minecraft client = Minecraft.getInstance();
+            if (client.level == null) return;
+            Objective objective = client.level.getScoreboard().getObjective("fakesmp");
+            if (objective != null) {
+                Component text = objective.getDisplayName();
                 String name = client.getUser().getName();
                 int width = Math.max(client.font.width(name), client.font.width(text));
                 int x = graphics.guiWidth() - width - 2;
