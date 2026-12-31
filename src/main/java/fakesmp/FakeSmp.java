@@ -10,7 +10,12 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.util.Unit;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EquipmentSlotGroup;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.block.state.BlockState;
@@ -19,6 +24,10 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -144,7 +153,13 @@ public class FakeSmp implements ModInitializer {
             hud = null;
         });
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) -> {
-            if (player instanceof ServerPlayer serverPlayer) mineArea(serverPlayer, pos);
+            if (player instanceof ServerPlayer serverPlayer && isShardPickaxe(serverPlayer.getMainHandItem())) {
+                mineArea(serverPlayer, pos);
+                level.destroyBlock(pos, false); // false = no drops
+                // 1 durability per 3x3 swing
+                serverPlayer.getMainHandItem().hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
+                return false;
+            }
             return true;
         });
 
@@ -247,9 +262,19 @@ public class FakeSmp implements ModInitializer {
         CompoundTag tag = new CompoundTag();
         tag.putBoolean("fakesmp_shard", true);
         pick.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
-        pick.set(DataComponents.CUSTOM_NAME, Component.literal("\u00a7d\u00a7lShard Pickaxe"));
+        pick.set(DataComponents.CUSTOM_NAME, Component.literal("Shard Pickaxe").withStyle(style -> style.withColor(0xAA00AA).withItalic(false)));
         pick.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true);
-        pick.set(DataComponents.UNBREAKABLE, Unit.INSTANCE);
+        // Mining speed: -0.4 is 40% slower than a plain netherite pickaxe, 0 is the same speed
+        ItemAttributeModifiers modifiers = pick.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY);
+        pick.set(DataComponents.ATTRIBUTE_MODIFIERS, modifiers.withModifierAdded(Attributes.BLOCK_BREAK_SPEED,
+            new AttributeModifier(Identifier.fromNamespaceAndPath("fakesmp", "shard_speed"), -0.4,
+                AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL), EquipmentSlotGroup.MAINHAND));
+        // Mining speed: raise or lower the Efficiency level here
+        pick.enchant(player.level().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+            .getOrThrow(Enchantments.EFFICIENCY), 10);
+        // Efficiency V, the same speed as a maxed netherite pickaxe
+        pick.enchant(player.level().registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+            .getOrThrow(Enchantments.EFFICIENCY), 5);
         player.getInventory().placeItemBackInInventory(pick);
     }
 
@@ -277,7 +302,7 @@ public class FakeSmp implements ModInitializer {
                     : axis == Direction.Axis.X ? center.offset(0, a, b) : center.offset(a, b, 0);
                 BlockState state = player.level().getBlockState(pos);
                 if (state.getDestroySpeed(player.level(), pos) >= 0 && player.getMainHandItem().isCorrectToolForDrops(state)) {
-                    if (player.gameMode.destroyBlock(pos)) shardParticles(player, pos);
+                    if (player.level().destroyBlock(pos, false)) shardParticles(player, pos);
                 }
             }
         }
