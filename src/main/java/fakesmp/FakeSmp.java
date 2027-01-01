@@ -20,6 +20,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -155,7 +156,7 @@ public class FakeSmp implements ModInitializer {
         PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) -> {
             if (player instanceof ServerPlayer serverPlayer && isShardPickaxe(serverPlayer.getMainHandItem())) {
                 mineArea(serverPlayer, pos);
-                level.removeBlock(pos, false); // no drops, no break sound
+                breakBlock(serverPlayer, pos);
                 // 1 durability per 3x3 swing
                 serverPlayer.getMainHandItem().hurtAndBreak(1, serverPlayer, EquipmentSlot.MAINHAND);
                 return false;
@@ -279,6 +280,16 @@ public class FakeSmp implements ModInitializer {
         player.getInventory().placeItemBackInInventory(pick);
     }
 
+    // Drops the items like a normal pickaxe, but without the break sound
+    private boolean breakBlock(ServerPlayer player, BlockPos pos) {
+        BlockState state = player.level().getBlockState(pos);
+        ItemStack tool = player.getMainHandItem();
+        if (!player.isCreative() && (!state.requiresCorrectToolForDrops() || tool.isCorrectToolForDrops(state))) {
+            Block.dropResources(state, player.level(), pos, player.level().getBlockEntity(pos), player, tool);
+        }
+        return player.level().removeBlock(pos, false);
+    }
+
     // A few dark pinkish purple dust particles in the middle of a block
     private void shardParticles(ServerPlayer player, BlockPos pos) {
         run("execute at " + player.getScoreboardName() + " run particle minecraft:dust{color:[0.55,0.1,0.55],scale:0.6} "
@@ -303,7 +314,7 @@ public class FakeSmp implements ModInitializer {
                     : axis == Direction.Axis.X ? center.offset(0, a, b) : center.offset(a, b, 0);
                 BlockState state = player.level().getBlockState(pos);
                 if (state.getDestroySpeed(player.level(), pos) >= 0 && player.getMainHandItem().isCorrectToolForDrops(state)) {
-                    if (player.level().removeBlock(pos, false)) shardParticles(player, pos);
+                    if (breakBlock(player, pos)) shardParticles(player, pos);
                 }
             }
         }
